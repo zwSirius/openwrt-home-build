@@ -101,6 +101,9 @@ jobs:
           cd openwrt
           rm -rf ../out
           mkdir -p ../out/kmods
+          exec > >(tee ../out/locate.log) 2>&1
+          ls -la bin/targets/qualcommax/ipq60xx > ../out/target-dir.txt
+          find bin/targets/qualcommax/ipq60xx -maxdepth 1 -type f -printf '%f\n' > ../out/target-files.txt
           img="$(find bin/targets/qualcommax/ipq60xx -maxdepth 1 -name '*-jdcloud_re-cs-07-squashfs-sysupgrade.bin' -print -quit)"
           init="$(find bin/targets/qualcommax/ipq60xx -maxdepth 1 -name '*-jdcloud_re-cs-07-initramfs-uImage.itb' -print -quit)"
           echo "img=$img"
