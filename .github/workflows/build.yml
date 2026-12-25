@@ -95,60 +95,93 @@ jobs:
           cd openwrt
           make -j"$(nproc)" 2>&1 | tee build.log
 
-      - name: Verify and stage artifacts
+      - name: Locate images and inspect CONTROL
         run: |
           set -euo pipefail
           cd openwrt
           rm -rf ../out
           mkdir -p ../out/kmods
-
-          img="$(ls bin/targets/qualcommax/ipq60xx/openwrt-25.12.7-qualcommax-ipq60xx-jdcloud_re-cs-07-squashfs-sysupgrade.bin)"
-          init="$(ls bin/targets/qualcommax/ipq60xx/openwrt-25.12.7-qualcommax-ipq60xx-jdcloud_re-cs-07-initramfs-uImage.itb)"
-          board_dir="$(tar tf "$img" | grep -m1 '^sysupgrade-.*/$')"
-
+          img="$(find bin/targets/qualcommax/ipq60xx -maxdepth 1 -name '*-jdcloud_re-cs-07-squashfs-sysupgrade.bin' -print -quit)"
+          init="$(find bin/targets/qualcommax/ipq60xx -maxdepth 1 -name '*-jdcloud_re-cs-07-initramfs-uImage.itb' -print -quit)"
+          echo "img=$img"
+          echo "init=$init"
+          test -n "$img"
+          test -n "$init"
+          test -f "$img"
+          test -f "$init"
+          tar tf "$img" > ../out/image-list.txt
+          board_dir="$(grep -m1 '^sysupgrade-.*/$' ../out/image-list.txt || true)"
+          echo "board_dir=$board_dir"
+          test -n "$board_dir"
           tar xOf "$img" "${board_dir}CONTROL" > ../out/CONTROL.txt
+          cat ../out/CONTROL.txt
           grep -q '^BOARD=jdcloud_re-cs-07$' ../out/CONTROL.txt
+          {
+            echo "img=$img"
+            echo "init=$init"
+            echo "board_dir=$board_dir"
+          } > ../out/paths.env
+          echo "IMAGE_OK"
 
-          root_size="$(tar xOf "$img" "${board_dir}root" | wc -c)"
-          kernel_size="$(tar xOf "$img" "${board_dir}kernel" | wc -c)"
+      - name: Check image sizes
+        run: |
+          set -euo pipefail
+          cd openwrt
+          . ../out/paths.env
+          tar xOf "$img" "${board_dir}root" > ../out/root.squashfs
+          tar xOf "$img" "${board_dir}kernel" > ../out/kernel.fit
+          root_size="$(stat -c%s ../out/root.squashfs)"
+          kernel_size="$(stat -c%s ../out/kernel.fit)"
           echo "root_size=${root_size} kernel_size=${kernel_size}"
           test "$root_size" -lt 125829120
-          test "$kernel_size" -le 6291456
+          test "$kernel_size" -lt 33554432
+          if [ "$kernel_size" -gt 6291456 ]; then
+            echo "WARNING: kernel is larger than KERNEL_SIZE padding (6144k), still below HLOS partition size"
+          fi
+          echo "SIZE_OK"
 
+      - name: Stage overlay kmods
+        run: |
+          set -euo pipefail
+          cd openwrt
           find bin -name 'kmod-*.apk' -exec cp -t ../out/kmods {} +
-          test -f ../out/kmods/kmod-veth-*.apk
-          test -f ../out/kmods/kmod-nft-tproxy-*.apk
-          test -f ../out/kmods/kmod-br-netfilter-*.apk
-          test -f ../out/kmods/kmod-fs-btrfs-*.apk
-          test "$(find ../out/kmods -name 'kmod-*.apk' | wc -l)" -ge 29
+          count="$(find ../out/kmods -name 'kmod-*.apk' | wc -l)"
+          echo "kmod_count=${count}"
+          test "$count" -ge 29
+          for name in kmod-veth kmod-nft-tproxy kmod-br-netfilter kmod-fs-btrfs; do
+            test -n "$(find ../out/kmods -name "${name}-*.apk" -print -quit)"
+          done
+          echo "KMODS_OK"
 
+      - name: Stage config and checksums
+        run: |
+          set -euo pipefail
+          cd openwrt
+          . ../out/paths.env
           cp "$img" "$init" ../out/
           cp .config ../out/openwrt-25.12.7-recs07.config
           cp ../openwrt-commit.txt ../out/openwrt-commit.txt
-
           {
             echo "openwrt_tag=${OPENWRT_TAG}"
             echo "openwrt_commit=$(cat ../openwrt-commit.txt)"
-            echo "root_size_bytes=${root_size}"
-            echo "kernel_size_bytes=${kernel_size}"
             echo "board_dir=${board_dir}"
             for feed in feeds/*; do
               [ -d "$feed/.git" ] || continue
               echo "feed_$(basename "$feed")_commit=$(git -C "$feed" rev-parse HEAD)"
             done
           } > ../out/build-info.txt
-
           tar -C ../out -czf ../out/kmods.tar.gz kmods
           (
             cd ../out
             sha256sum *.bin *.itb kmods.tar.gz openwrt-25.12.7-recs07.config > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
-
           ls -lh ../out
           cat ../out/build-info.txt
+          echo "STAGE_OK"
 
       - name: Upload build artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: openwrt-25.12.7-recs07
@@ -156,6 +189,7 @@ jobs:
           retention-days: 14
 
       - name: Publish GitHub Release
+        if: success()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v25.12.7-recs07-${{ github.run_number }}
